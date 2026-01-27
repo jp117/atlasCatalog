@@ -1,14 +1,18 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
+	"os/exec"
+	"strings"
+
 	"github.com/pdfcpu/pdfcpu/pkg/api"
+	"runtime"
 )
 
 // Hardcoded mapping: (source page in new PDF, destination page in new file)
@@ -18,35 +22,212 @@ var pageMapping = []int{
 }
 
 func main() {
-	fmt.Println("Enter the filename of the PDF with the new information (e.g., Atlas-MM-DD-YY.pdf):")
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(input)
-	if input == "" {
-		fmt.Println("File '' not found.")
+	excelFile, err := findLatestExcel()
+	if err != nil {
+		fmt.Println(err.Error())
 		return
 	}
 
-	info, err := os.Stat(input)
+	dateStr, err := extractDate(excelFile)
 	if err != nil {
-		fmt.Printf("File '%s' not found.\n", input)
-		return
-	}
-	if info.IsDir() {
-		fmt.Printf("File '%s' is a directory.\n", input)
+		fmt.Println(err.Error())
 		return
 	}
 
-	pageCount, err := api.PageCountFile(input)
-	if err != nil {
-		fmt.Printf("Error reading '%s': %v\n", input, err)
+	output := fmt.Sprintf("Atlas Catalog %s.pdf", dateStr)
+
+	if err := buildPDFFromExcel(excelFile, output); err != nil {
+		fmt.Printf("Error creating catalog: %v\n", err)
 		return
+	}
+
+	fmt.Printf("Using Excel file: %s\n", excelFile)
+	fmt.Printf("New catalog created: %s\n", output)
+}
+
+func findLatestExcel() (string, error) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		return "", fmt.Errorf("Error reading directory: %v", err)
+	}
+
+	var latestName string
+	var latestTime time.Time
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "ATLAS") {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".xlsx" && ext != ".xls" {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		if latestName == "" || info.ModTime().After(latestTime) {
+			latestName = name
+			latestTime = info.ModTime()
+		}
+	}
+
+	if latestName == "" {
+		return "", fmt.Errorf("No Excel files found starting with 'ATLAS' in the current directory.")
+	}
+	return latestName, nil
+}
+
+func extractDate(filename string) (string, error) {
+	re := regexp.MustCompile(`\d{2}-\d{2}-\d{2}`)
+	match := re.FindString(filename)
+	if match == "" {
+		return "", fmt.Errorf("No date (MM-DD-YY) found in Excel filename: %s", filename)
+	}
+	return match, nil
+}
+
+func buildPDFFromExcel(excelFile, output string) error {
+	base := strings.TrimSuffix(excelFile, filepath.Ext(excelFile))
+
+	converted, err := convertWithWindowsExcel(excelFile, base)
+	if err != nil {
+		converted, err = convertWithLibreOffice(excelFile, base)
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := reorderPDFPages(converted, output); err != nil {
+		return err
+	}
+
+	if err := os.Remove(converted); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("Error removing intermediate PDF '%s': %v", converted, err)
+	}
+
+	return nil
+}
+
+func findConvertedPDF(base string) (string, error) {
+	candidates := []string{
+		base + ".pdf",
+		base + ".PDF",
+	}
+	for _, name := range candidates {
+		if info, err := os.Stat(name); err == nil && !info.IsDir() {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("Converted PDF not found for %s", base)
+}
+
+func convertWithWindowsExcel(excelFile, base string) (string, error) {
+	_, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		return "", fmt.Errorf("powershell.exe not found")
+	}
+
+	absPath, err := filepath.Abs(excelFile)
+	if err != nil {
+		return "", fmt.Errorf("Error resolving path for '%s': %v", excelFile, err)
+	}
+
+	winPath := absPath
+	if runtime.GOOS != "windows" {
+		winPath, err = wslPathToWindows(absPath)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	intermediate := base + ".pdf"
+	winOutput := intermediate
+	if runtime.GOOS != "windows" {
+		winOutput, err = wslPathToWindows(intermediate)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	psExcel := escapePowerShellString(winPath)
+	psOutput := escapePowerShellString(winOutput)
+	psScript := strings.Join([]string{
+		"$ErrorActionPreference = 'Stop'",
+		"$xl = New-Object -ComObject Excel.Application",
+		"$xl.Visible = $false",
+		"$wb = $xl.Workbooks.Open('" + psExcel + "')",
+		"$wb.ExportAsFixedFormat(0, '" + psOutput + "')",
+		"$wb.Close($false)",
+		"$xl.Quit()",
+	}, "; ")
+
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-Command", psScript)
+	if outputBytes, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("Windows Excel conversion failed: %v\n%s", err, strings.TrimSpace(string(outputBytes)))
+	}
+
+	if _, err := os.Stat(intermediate); err != nil {
+		return "", fmt.Errorf("Windows Excel conversion did not produce '%s'", intermediate)
+	}
+	return intermediate, nil
+}
+
+func convertWithLibreOffice(excelFile, base string) (string, error) {
+	sofficePath, err := exec.LookPath("soffice")
+	if err != nil {
+		return "", fmt.Errorf("LibreOffice not found (soffice). Install it or add it to PATH.")
+	}
+
+	convertCmd := exec.Command(
+		sofficePath,
+		"--headless",
+		"--nologo",
+		"--nolockcheck",
+		"--nodefault",
+		"--norestore",
+		"--convert-to",
+		"pdf:calc_pdf_Export",
+		"--outdir",
+		".",
+		excelFile,
+	)
+	if outputBytes, err := convertCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("LibreOffice conversion failed: %v\n%s", err, strings.TrimSpace(string(outputBytes)))
+	}
+
+	converted, err := findConvertedPDF(base)
+	if err != nil {
+		return "", err
+	}
+	return converted, nil
+}
+
+func wslPathToWindows(path string) (string, error) {
+	cmd := exec.Command("wslpath", "-w", path)
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("Error converting path to Windows format: %v", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+func escapePowerShellString(value string) string {
+	return strings.ReplaceAll(value, "'", "''")
+}
+
+func reorderPDFPages(inputPDF, output string) error {
+	pageCount, err := api.PageCountFile(inputPDF)
+	if err != nil {
+		return fmt.Errorf("Error reading '%s': %v", inputPDF, err)
 	}
 
 	for _, p := range pageMapping {
 		if p < 1 || p > pageCount {
-			fmt.Printf("Error: Page %d does not exist in %s (PDF has %d pages).\n", p, input, pageCount)
-			return
+			return fmt.Errorf("Error: Page %d does not exist in %s (PDF has %d pages).", p, inputPDF, pageCount)
 		}
 	}
 
@@ -55,13 +236,8 @@ func main() {
 		selectedPages[i] = strconv.Itoa(p)
 	}
 
-	today := time.Now().Format("1-2-06")
-	output := fmt.Sprintf("Atlas Catalog %s.pdf", today)
-
-	if err := api.CollectFile(input, output, selectedPages, nil); err != nil {
-		fmt.Printf("Error creating catalog: %v\n", err)
-		return
+	if err := api.CollectFile(inputPDF, output, selectedPages, nil); err != nil {
+		return fmt.Errorf("Error creating catalog: %v", err)
 	}
-
-	fmt.Printf("New catalog created: %s\n", output)
+	return nil
 }

@@ -1,6 +1,12 @@
 # Ignore all PDF files
 *.pdf
 
+# Ignore Excel files
+*.xlsx
+*.xls
+*.XLSX
+*.XLS
+
 # Ignore Python virtual environment
 venv/
 

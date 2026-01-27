@@ -1,6 +1,6 @@
 # Atlas Catalog PDF Page Rebuilder (Go)
 
-This program creates a new Atlas Catalog PDF by selecting and reordering specific pages from a source PDF (e.g., `Atlas-MM-DD-YY.pdf`) according to a hardcoded mapping. The output is saved as `Atlas Catalog m-d-yy.pdf` (with today's date).
+This program creates a new Atlas Catalog PDF by printing the latest `ATLAS*.xlsx` spreadsheet to a PDF using Windows Excel (via PowerShell) when available, with a LibreOffice fallback. It then reorders/removes pages using the catalog mapping. The output is saved as `Atlas Catalog MM-DD-YY.pdf`, using the date from the Excel filename.
 
 ## Requirements
 - Go 1.21+
@@ -14,17 +14,18 @@ This program creates a new Atlas Catalog PDF by selecting and reordering specifi
 
 ## Usage
 
-1. Place your source PDF (e.g., `Atlas-MM-DD-YY.pdf`) in the project directory.
+1. Place your latest Excel file (e.g., `ATLAS-MM-DD-YY.xlsx`) in the project directory.
 
 2. Run the script:
    ```sh
    go run .
    ```
 
-3. When prompted, enter the filename of the PDF with the new information (e.g., `Atlas-MM-DD-YY.pdf`).
+3. The program will find the most recent Excel file that starts with `ATLAS`, extract the date (MM-DD-YY) from its filename, print it to PDF (Windows Excel preferred, LibreOffice fallback), then reorder/delete pages per the catalog mapping.
 
-4. The script will create a new PDF named `Atlas Catalog m-d-yy.pdf` (with today's date) in the same directory.
+4. The program will create a new PDF named `Atlas Catalog MM-DD-YY.pdf` in the same directory.
 
 ## Notes
-- The page mapping is hardcoded in `main.go`. If you need to change which pages are selected or their order, edit the `pageMapping` list in the program.
-- The program checks that all required pages exist in the source PDF before creating the new file.
+- If running in WSL and Windows Excel is installed, the tool will use it via `powershell.exe`.
+- Otherwise, LibreOffice must be installed and `soffice` must be available on PATH.
+- Page selection and ordering are hardcoded in `main.go`.
