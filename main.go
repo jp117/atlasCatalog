@@ -95,6 +95,9 @@ func buildPDFFromExcel(excelFile, output string) error {
 
 	converted, err := convertWithWindowsExcel(excelFile, base)
 	if err != nil {
+		if runtime.GOOS == "windows" {
+			return err
+		}
 		converted, err = convertWithLibreOffice(excelFile, base)
 		if err != nil {
 			return err
@@ -126,9 +129,9 @@ func findConvertedPDF(base string) (string, error) {
 }
 
 func convertWithWindowsExcel(excelFile, base string) (string, error) {
-	_, err := exec.LookPath("powershell.exe")
+	psPath, err := findPowerShell()
 	if err != nil {
-		return "", fmt.Errorf("powershell.exe not found")
+		return "", err
 	}
 
 	absPath, err := filepath.Abs(excelFile)
@@ -165,7 +168,7 @@ func convertWithWindowsExcel(excelFile, base string) (string, error) {
 		"$xl.Quit()",
 	}, "; ")
 
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-Command", psScript)
+	cmd := exec.Command(psPath, "-NoProfile", "-Command", psScript)
 	if outputBytes, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("Windows Excel conversion failed: %v\n%s", err, strings.TrimSpace(string(outputBytes)))
 	}
@@ -204,6 +207,16 @@ func convertWithLibreOffice(excelFile, base string) (string, error) {
 		return "", err
 	}
 	return converted, nil
+}
+
+func findPowerShell() (string, error) {
+	candidates := []string{"powershell.exe", "powershell", "pwsh.exe", "pwsh"}
+	for _, name := range candidates {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("PowerShell not found (powershell.exe/pwsh). Ensure it is on PATH.")
 }
 
 func wslPathToWindows(path string) (string, error) {
