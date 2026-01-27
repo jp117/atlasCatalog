@@ -139,6 +139,12 @@ func convertWithWindowsExcel(excelFile, base string) (string, error) {
 		return "", fmt.Errorf("Error resolving path for '%s': %v", excelFile, err)
 	}
 
+	intermediate := base + ".pdf"
+	absOutput, err := filepath.Abs(intermediate)
+	if err != nil {
+		return "", fmt.Errorf("Error resolving output path for '%s': %v", intermediate, err)
+	}
+
 	winPath := absPath
 	if runtime.GOOS != "windows" {
 		winPath, err = wslPathToWindows(absPath)
@@ -147,10 +153,9 @@ func convertWithWindowsExcel(excelFile, base string) (string, error) {
 		}
 	}
 
-	intermediate := base + ".pdf"
-	winOutput := intermediate
+	winOutput := absOutput
 	if runtime.GOOS != "windows" {
-		winOutput, err = wslPathToWindows(intermediate)
+		winOutput, err = wslPathToWindows(absOutput)
 		if err != nil {
 			return "", err
 		}
@@ -162,10 +167,15 @@ func convertWithWindowsExcel(excelFile, base string) (string, error) {
 		"$ErrorActionPreference = 'Stop'",
 		"$xl = New-Object -ComObject Excel.Application",
 		"$xl.Visible = $false",
+		"$xl.DisplayAlerts = $false",
+		"try {",
 		"$wb = $xl.Workbooks.Open('" + psExcel + "')",
 		"$wb.ExportAsFixedFormat(0, '" + psOutput + "')",
 		"$wb.Close($false)",
+		"} finally {",
 		"$xl.Quit()",
+		"}",
+		"if (-not (Test-Path '" + psOutput + "')) { throw 'Export failed: output file not found.' }",
 	}, "; ")
 
 	cmd := exec.Command(psPath, "-NoProfile", "-Command", psScript)
@@ -173,10 +183,10 @@ func convertWithWindowsExcel(excelFile, base string) (string, error) {
 		return "", fmt.Errorf("Windows Excel conversion failed: %v\n%s", err, strings.TrimSpace(string(outputBytes)))
 	}
 
-	if _, err := os.Stat(intermediate); err != nil {
-		return "", fmt.Errorf("Windows Excel conversion did not produce '%s'", intermediate)
+	if _, err := os.Stat(absOutput); err != nil {
+		return "", fmt.Errorf("Windows Excel conversion did not produce '%s'", absOutput)
 	}
-	return intermediate, nil
+	return absOutput, nil
 }
 
 func convertWithLibreOffice(excelFile, base string) (string, error) {
