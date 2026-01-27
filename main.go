@@ -91,14 +91,22 @@ func extractDate(filename string) (string, error) {
 }
 
 func buildPDFFromExcel(excelFile, output string) error {
-	base := strings.TrimSuffix(excelFile, filepath.Ext(excelFile))
+	tmpDir, err := os.MkdirTemp("", "atlas-catalog-*")
+	if err != nil {
+		return fmt.Errorf("Error creating temp dir: %v", err)
+	}
+	defer func() {
+		_ = os.RemoveAll(tmpDir)
+	}()
 
-	converted, err := convertWithWindowsExcel(excelFile, base)
+	base := strings.TrimSuffix(filepath.Base(excelFile), filepath.Ext(excelFile))
+
+	converted, err := convertWithWindowsExcel(excelFile, tmpDir, base)
 	if err != nil {
 		if runtime.GOOS == "windows" {
 			return err
 		}
-		converted, err = convertWithLibreOffice(excelFile, base)
+		converted, err = convertWithLibreOffice(excelFile, tmpDir, base)
 		if err != nil {
 			return err
 		}
@@ -108,17 +116,13 @@ func buildPDFFromExcel(excelFile, output string) error {
 		return err
 	}
 
-	if err := os.Remove(converted); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("Error removing intermediate PDF '%s': %v", converted, err)
-	}
-
 	return nil
 }
 
-func findConvertedPDF(base string) (string, error) {
+func findConvertedPDF(dir, base string) (string, error) {
 	candidates := []string{
-		base + ".pdf",
-		base + ".PDF",
+		filepath.Join(dir, base+".pdf"),
+		filepath.Join(dir, base+".PDF"),
 	}
 	for _, name := range candidates {
 		if info, err := os.Stat(name); err == nil && !info.IsDir() {
@@ -128,7 +132,7 @@ func findConvertedPDF(base string) (string, error) {
 	return "", fmt.Errorf("Converted PDF not found for %s", base)
 }
 
-func convertWithWindowsExcel(excelFile, base string) (string, error) {
+func convertWithWindowsExcel(excelFile, outDir, base string) (string, error) {
 	psPath, err := findPowerShell()
 	if err != nil {
 		return "", err
@@ -139,7 +143,7 @@ func convertWithWindowsExcel(excelFile, base string) (string, error) {
 		return "", fmt.Errorf("Error resolving path for '%s': %v", excelFile, err)
 	}
 
-	intermediate := base + ".pdf"
+	intermediate := filepath.Join(outDir, base+".pdf")
 	absOutput, err := filepath.Abs(intermediate)
 	if err != nil {
 		return "", fmt.Errorf("Error resolving output path for '%s': %v", intermediate, err)
@@ -189,7 +193,7 @@ func convertWithWindowsExcel(excelFile, base string) (string, error) {
 	return absOutput, nil
 }
 
-func convertWithLibreOffice(excelFile, base string) (string, error) {
+func convertWithLibreOffice(excelFile, outDir, base string) (string, error) {
 	sofficePath, err := exec.LookPath("soffice")
 	if err != nil {
 		return "", fmt.Errorf("LibreOffice not found (soffice). Install it or add it to PATH.")
@@ -205,14 +209,14 @@ func convertWithLibreOffice(excelFile, base string) (string, error) {
 		"--convert-to",
 		"pdf:calc_pdf_Export",
 		"--outdir",
-		".",
+		outDir,
 		excelFile,
 	)
 	if outputBytes, err := convertCmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("LibreOffice conversion failed: %v\n%s", err, strings.TrimSpace(string(outputBytes)))
 	}
 
-	converted, err := findConvertedPDF(base)
+	converted, err := findConvertedPDF(outDir, base)
 	if err != nil {
 		return "", err
 	}
