@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,8 @@ import (
 var pageMapping = []int{
 	151, 226, 251, 276, 301, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 63, 64,
 }
+
+const excelConversionTimeout = 2 * time.Minute
 
 func main() {
 	excelFile, err := findLatestExcel()
@@ -103,12 +106,10 @@ func buildPDFFromExcel(excelFile, output string) error {
 
 	converted, err := convertWithWindowsExcel(excelFile, tmpDir, base)
 	if err != nil {
-		if runtime.GOOS == "windows" {
-			return err
-		}
-		converted, err = convertWithLibreOffice(excelFile, tmpDir, base)
-		if err != nil {
-			return err
+		var fallbackErr error
+		converted, fallbackErr = convertWithLibreOffice(excelFile, tmpDir, base)
+		if fallbackErr != nil {
+			return fmt.Errorf("%v\nLibreOffice fallback failed: %v", err, fallbackErr)
 		}
 	}
 
@@ -169,21 +170,32 @@ func convertWithWindowsExcel(excelFile, outDir, base string) (string, error) {
 	psOutput := escapePowerShellString(winOutput)
 	psScript := strings.Join([]string{
 		"$ErrorActionPreference = 'Stop'",
+		"$xl = $null",
+		"$wb = $null",
 		"$xl = New-Object -ComObject Excel.Application",
 		"$xl.Visible = $false",
 		"$xl.DisplayAlerts = $false",
+		"$xl.EnableEvents = $false",
 		"try {",
-		"$wb = $xl.Workbooks.Open('" + psExcel + "')",
+		"$wb = $xl.Workbooks.Open('" + psExcel + "', 0, $true)",
 		"$wb.ExportAsFixedFormat(0, '" + psOutput + "')",
-		"$wb.Close($false)",
 		"} finally {",
-		"$xl.Quit()",
+		"if ($wb -ne $null) { $wb.Close($false); [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($wb) }",
+		"if ($xl -ne $null) { $xl.Quit(); [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($xl) }",
+		"[GC]::Collect()",
+		"[GC]::WaitForPendingFinalizers()",
 		"}",
 		"if (-not (Test-Path '" + psOutput + "')) { throw 'Export failed: output file not found.' }",
 	}, "; ")
 
-	cmd := exec.Command(psPath, "-NoProfile", "-Command", psScript)
+	ctx, cancel := context.WithTimeout(context.Background(), excelConversionTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, psPath, "-NoProfile", "-Command", psScript)
 	if outputBytes, err := cmd.CombinedOutput(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("Windows Excel conversion timed out after %s. A hidden Excel prompt or stuck Excel process may be blocking export", excelConversionTimeout)
+		}
 		return "", fmt.Errorf("Windows Excel conversion failed: %v\n%s", err, strings.TrimSpace(string(outputBytes)))
 	}
 
