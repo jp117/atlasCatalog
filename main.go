@@ -19,7 +19,7 @@ import (
 // Hardcoded mapping: (source page in new PDF, destination page in new file)
 // All destination pages are in ascending order, so we just need the source pages in order.
 var pageMapping = []int{
-	151, 226, 251, 276, 301, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 63, 64,
+	151, 226, 251, 252, 276, 301, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 63, 64,
 }
 
 const excelConversionTimeout = 2 * time.Minute
